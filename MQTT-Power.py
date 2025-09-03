@@ -4,41 +4,47 @@ import threading
 import socket
 import time
 import sys
+import os
+import logging
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
-MQTT_BROKER = "MQTT IP"
-MQTT_PORT = MQTT-PORT
-MQTT_USERNAME = "USERNAME"
-MQTT_PASSWORD = "PASSWORD"
-MQTT_TOPIC = "MQTT Topic"
+MQTT_BROKER = "192.168.2.80"
+MQTT_PORT = 1883
+MQTT_USERNAME = os.getenv("MQTT_USERNAME", "default_user")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "default_pass")
+MQTT_TOPIC = "pc/power"
+
+MB_ICONWARNING = 0x30
+MB_ICONERROR = 0x10
+MB_ICONINFORMATION = 0x40
 
 def wait_for_network(timeout=60, retry_interval=5):
-    print("Waiting for network connection...")
+    logging.info(f"Waiting for MQTT broker {MQTT_BROKER}:{MQTT_PORT}...")
     start_time = time.time()
     while True:
         try:
-            # Try resolving a hostname
-            socket.gethostbyname("www.google.com")
-            print("Network is up.")
-            return
-        except socket.gaierror:
+            with socket.create_connection((MQTT_BROKER, MQTT_PORT), timeout=5):
+                logging.info("MQTT broker is reachable.")
+                return
+        except (OSError, socket.error):
             elapsed = time.time() - start_time
             if elapsed >= timeout:
-                print("Timed out waiting for network.")
+                logging.warning("Timed out waiting for MQTT broker.")
                 return
             time.sleep(retry_interval)
 
 def on_connect(client, userdata, flags, rc):
     if rc == 0:
-        print("Connected to MQTT Broker.")
+        logging.info("Connected to MQTT Broker.")
         client.subscribe(MQTT_TOPIC)
     else:
-        print(f"Failed to connect. Code {rc}")
+        logging.error(f"Failed to connect. Code {rc}")
 
 def on_message(client, userdata, msg):
     payload = msg.payload.decode().strip().lower()
-    print(f"Received message on {msg.topic}: {payload}")
+    logging.info(f"Received message on {msg.topic}: {payload}")
     if payload == "shutdown":
-        threading.Thread(target=show_prompt("shutdown")).start()
+        threading.Thread(target=show_prompt, args=("shutdown","This computer will shut down in 30 seconds.\nClick Cancel to abort.", "Shutdown Warning", MB_ICONERROR)).start()
 
 def install_paho():
     package_name = "paho-mqtt"
@@ -48,64 +54,72 @@ def install_paho():
     except subprocess.CalledProcessError as e:   
         return "failed"
 
-def show_prompt(windowtype, message, title):
+def show_prompt(window_type, message, title, icon):
+    IDOK = 1
+    IDCANCEL = 2
 
-    if windowtype=="error":
-        MB_OKCANCEL = 1
-        IDCANCEL = 2
+
+    if window_type=="error":
         response = ctypes.windll.user32.MessageBoxW(
             0,
             message,
             title,
-            MB_OKCANCEL | 0x30  # MB_ICONWARNING
+            IDOK | icon
         )
         if response == IDCANCEL:
             return 0
-        if response == MB_OKCANCEL:
+        if response == IDOK:
             return 1
 
-    if windowtype=="notify":
-        MB_OKCANCEL = 1
+    if window_type=="notify":
+        IDOK = 0
         response = ctypes.windll.user32.MessageBoxW(
             0,
             message,
             title,
-            0x0 | 0x30  # MB_ICONWARNING
+            IDOK | icon
         )
 
-    if windowtype == "shutdown":
+    if window_type == "shutdown":
     # Schedule shutdown
         subprocess.call(["shutdown", "/s", "/t", "30"])
     # Show popup with OK (shutdown) and Cancel (abort)
-        MB_OKCANCEL = 1
+        IDOK = 1
         IDCANCEL = 2
         response = ctypes.windll.user32.MessageBoxW(
             0,
-            "This computer will shut down in 30 seconds.\nClick Cancel to abort.",
-            "Shutdown Warning",
-            MB_OKCANCEL | 0x30  # MB_ICONWARNING
+            message,
+            title,
+            IDOK | icon
         )
         if response == IDCANCEL:
             subprocess.call(["shutdown", "/a"])
-        if response == MB_OKCANCEL:
-            subprocess.call(["shutdown /s /soft /t 0"])
+        if response == IDOK:
+            subprocess.call(["shutdown", "/s", "/t", "0"])
+            
 
 
 # Wait until network is connected
 wait_for_network()
 
-# check if Paho is installed
+# Try importing paho
 try:
     import paho.mqtt.client as mqtt
+    logging.info("successfully founnd paho mqtt library")
+# Try installing paho
 except:
-    installconfirm = show_prompt("error", "Paho-MQTT not installed! \n Press okay to try to install", "Missing Python Libraries!")
-    if installconfirm == 1:
+    logging.error("Failed to find paho mqtt library, asking user if they want to install")
+    install_confirm = show_prompt("error", "Paho-MQTT not installed! \n Press okay to try to install", "Missing Python Libraries!",MB_ICONERROR)
+    if install_confirm == 1:
         install = install_paho()
         if install == "success":
-            show_prompt("notify", "Paho-MQTT successfuly installed", "Succesful install!")
+            logging.info("successfully install paho-mqtt")
+            show_prompt("notify", "Paho-MQTT successfully installed \n Starting script", "Succesful install!", MB_ICONINFORMATION)
             import paho.mqtt.client as mqtt
     else: 
-        show_prompt("notify", "Failed to install paho-mqtt! \n run \"pip install paho-mqtt\" in cmd to install manually", "Install Failed!")
+        logging.error("Failed to install paho-mqtt!")
+        show_prompt("notify", "Failed to install paho-mqtt! \n run \"pip install paho-mqtt\" in cmd to install manually", "Install Failed!", MB_ICONERROR)
+        sys.exit(1)
 
 # Set up MQTT client
 client = mqtt.Client()
